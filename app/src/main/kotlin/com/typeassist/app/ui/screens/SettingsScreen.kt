@@ -1,6 +1,9 @@
 package com.typeassist.app.ui.screens
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -9,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -21,6 +25,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -29,6 +34,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.withStyle
@@ -38,11 +44,19 @@ import androidx.core.view.WindowCompat
 import com.typeassist.app.data.AppConfig
 import com.typeassist.app.data.CloudflareConfig
 import com.typeassist.app.data.CustomApiConfig
+import com.typeassist.app.data.McpServerConfig
+import com.typeassist.app.data.RemoteSyncConfig
 import com.typeassist.app.data.isReasoningModel
+import com.typeassist.app.mcp.LocalMcpProtocol
+import com.typeassist.app.mcp.LocalMcpServer
+import com.typeassist.app.sync.RemoteConfigSyncClient
+import com.typeassist.app.sync.RemoteConfigSyncEngine
 import com.typeassist.app.api.CloudflareApiClient
 import com.typeassist.app.api.CustomApiClient
 import com.typeassist.app.BuildConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.*
 import java.io.IOException
 
@@ -79,7 +93,7 @@ fun SettingsScreen(config: AppConfig, client: OkHttpClient, onSave: (AppConfig) 
             
             Column(modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
                 when (selectedTab) {
-                    0 -> GeneralSettingsTab(config, onSave, onNavigate)
+                    0 -> GeneralSettingsTab(config, client, onSave, onNavigate)
                     1 -> AiProviderSettingsTab(config, client, onSave)
                     2 -> {
                         LocalLlmSetup(config, onSave)
@@ -103,8 +117,9 @@ fun SettingsScreen(config: AppConfig, client: OkHttpClient, onSave: (AppConfig) 
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GeneralSettingsTab(config: AppConfig, onSave: (AppConfig) -> Unit, onNavigate: (String) -> Unit) {
+fun GeneralSettingsTab(config: AppConfig, client: OkHttpClient, onSave: (AppConfig) -> Unit, onNavigate: (String) -> Unit) {
     val context = LocalContext.current
     var enableUndoOverlay by remember { mutableStateOf(config.enableUndoOverlay) }
     var enableLoadingOverlay by remember { mutableStateOf(config.enableLoadingOverlay) }
@@ -312,6 +327,277 @@ fun GeneralSettingsTab(config: AppConfig, onSave: (AppConfig) -> Unit, onNavigat
     HorizontalDivider()
     Spacer(Modifier.height(16.dp))
 
+    Spacer(Modifier.height(16.dp))
+    HorizontalDivider()
+    Spacer(Modifier.height(16.dp))
+
+    // Local MCP & REST Server (opt-in)
+    val mcpCfg = config.mcpServerConfig ?: McpServerConfig()
+    var mcpEnabled by remember(mcpCfg.enabled) { mutableStateOf(mcpCfg.enabled) }
+    var mcpBindAll by remember(mcpCfg.bindAllInterfaces) { mutableStateOf(mcpCfg.bindAllInterfaces) }
+    var mcpPortText by remember(mcpCfg.port) { mutableStateOf(mcpCfg.port.toString()) }
+    var mcpToken by remember(mcpCfg.authToken) { mutableStateOf(mcpCfg.authToken) }
+    var showMcpToken by remember { mutableStateOf(false) }
+
+    Text("Local MCP & API Server", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
+    Spacer(Modifier.height(8.dp))
+    Text(
+        "Manage snippets and triggers in natural language via MCP (POST /mcp) or REST. Keys and provider settings stay protected.",
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.height(12.dp))
+
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Enable Local MCP Server", fontWeight = FontWeight.Bold)
+            Text("Starts an embedded HTTP/MCP server inside the accessibility service.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = mcpEnabled, onCheckedChange = { enabled ->
+            val ensuredToken = if (enabled && mcpToken.isBlank()) LocalMcpProtocol.generateSecureToken() else mcpToken
+            mcpEnabled = enabled
+            mcpToken = ensuredToken
+            onSave(config.copy(mcpServerConfig = mcpCfg.copy(enabled = enabled, authToken = ensuredToken)))
+        })
+    }
+
+    if (mcpEnabled) {
+        Spacer(Modifier.height(12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Expose on LAN / Tailscale", fontWeight = FontWeight.Bold)
+                Text("Off = loopback only (127.0.0.1). On = binds 0.0.0.0 for trusted local networks.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = mcpBindAll, onCheckedChange = { bindAll ->
+                mcpBindAll = bindAll
+                onSave(config.copy(mcpServerConfig = mcpCfg.copy(enabled = mcpEnabled, bindAllInterfaces = bindAll, authToken = mcpToken)))
+            })
+        }
+
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = mcpPortText,
+            onValueChange = { v ->
+                val digits = v.filter { it.isDigit() }.take(5)
+                mcpPortText = digits
+                val parsed = digits.toIntOrNull()
+                if (parsed != null && parsed in 1024..65535) {
+                    onSave(config.copy(mcpServerConfig = mcpCfg.copy(enabled = mcpEnabled, bindAllInterfaces = mcpBindAll, port = parsed, authToken = mcpToken)))
+                }
+            },
+            label = { Text("Port (1024–65535)") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(Modifier.height(8.dp))
+        val previewHost = if (mcpBindAll) {
+            LocalMcpServer.getLocalIpv4Addresses().firstOrNull() ?: "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        }
+        val endpointUrl = "http://$previewHost:${mcpPortText.ifBlank { "8765" }}/mcp"
+        Text("Endpoint: $endpointUrl", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+
+        OutlinedTextField(
+            value = mcpToken,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Bearer Token") },
+            visualTransformation = if (showMcpToken) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showMcpToken = !showMcpToken }) {
+                    Icon(
+                        if (showMcpToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = "Toggle token visibility"
+                    )
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val payload = "URL: $endpointUrl\nAuthorization: Bearer $mcpToken"
+                    cm.setPrimaryClip(ClipData.newPlainText("TypeAssist MCP Config", payload))
+                    Toast.makeText(context, "MCP config copied", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Copy Config")
+            }
+            OutlinedButton(
+                onClick = {
+                    val newToken = LocalMcpProtocol.generateSecureToken()
+                    mcpToken = newToken
+                    onSave(config.copy(mcpServerConfig = mcpCfg.copy(enabled = mcpEnabled, bindAllInterfaces = mcpBindAll, authToken = newToken)))
+                    Toast.makeText(context, "Token rotated", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Rotate Token")
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                val prefs = context.getSharedPreferences("GeminiConfig", Context.MODE_PRIVATE)
+                val snapshot = prefs.getString("mcp_rollback_config_json", null)
+                if (snapshot == null) {
+                    Toast.makeText(context, "No MCP snapshot available", Toast.LENGTH_SHORT).show()
+                } else {
+                    val restored = com.google.gson.Gson().fromJson(snapshot, AppConfig::class.java)
+                    prefs.edit().remove("mcp_rollback_config_json").apply()
+                    onSave(restored)
+                    Toast.makeText(context, "Previous config restored", Toast.LENGTH_SHORT).show()
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Rollback Last AI Change")
+        }
+    }
+
+    Spacer(Modifier.height(16.dp))
+    HorizontalDivider()
+    Spacer(Modifier.height(16.dp))
+
+    // Remote Config Pull Sync (opt-in)
+    val syncScope = rememberCoroutineScope()
+    val syncCfg = config.remoteSyncConfig ?: RemoteSyncConfig()
+    var syncEnabled by remember(syncCfg.enabled) { mutableStateOf(syncCfg.enabled) }
+    var syncUrl by remember(syncCfg.syncUrl) { mutableStateOf(syncCfg.syncUrl) }
+    var syncToken by remember(syncCfg.bearerToken) { mutableStateOf(syncCfg.bearerToken) }
+    var syncInterval by remember(syncCfg.intervalMinutes) { mutableStateOf(syncCfg.intervalMinutes) }
+    var showSyncToken by remember { mutableStateOf(false) }
+    var syncStatus by remember(syncCfg.lastSyncStatus) { mutableStateOf(syncCfg.lastSyncStatus) }
+    var isSyncing by remember { mutableStateOf(false) }
+
+    Text("Remote Config Sync", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
+    Spacer(Modifier.height(8.dp))
+    Text(
+        "Pull snippets and triggers from an HTTPS endpoint (ETag cached). Never modifies your AI provider or API keys.",
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.height(12.dp))
+
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Enable Remote Config Sync", fontWeight = FontWeight.Bold)
+            Text("Periodically pulls schemaVersion=1 bundles in the background.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = syncEnabled, onCheckedChange = { enabled ->
+            syncEnabled = enabled
+            onSave(config.copy(remoteSyncConfig = syncCfg.copy(enabled = enabled, syncUrl = syncUrl.trim(), bearerToken = syncToken.trim(), intervalMinutes = syncInterval)))
+        })
+    }
+
+    if (syncEnabled) {
+        Spacer(Modifier.height(12.dp))
+        val urlValid = syncUrl.isBlank() || RemoteConfigSyncEngine.isValidSyncUrl(syncUrl)
+        OutlinedTextField(
+            value = syncUrl,
+            onValueChange = { v ->
+                syncUrl = v
+                onSave(config.copy(remoteSyncConfig = syncCfg.copy(enabled = syncEnabled, syncUrl = v.trim(), bearerToken = syncToken.trim(), intervalMinutes = syncInterval)))
+            },
+            label = { Text("HTTPS Sync URL") },
+            isError = !urlValid,
+            supportingText = if (!urlValid) {
+                { Text("Must use https:// (or http://127.0.0.1 / localhost)") }
+            } else null,
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = syncToken,
+            onValueChange = { v ->
+                syncToken = v
+                onSave(config.copy(remoteSyncConfig = syncCfg.copy(enabled = syncEnabled, syncUrl = syncUrl.trim(), bearerToken = v.trim(), intervalMinutes = syncInterval)))
+            },
+            label = { Text("Bearer Token (Optional)") },
+            visualTransformation = if (showSyncToken) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showSyncToken = !showSyncToken }) {
+                    Icon(
+                        if (showSyncToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = "Toggle sync token visibility"
+                    )
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(8.dp))
+        Text("Sync Interval", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Spacer(Modifier.height(4.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(15 to "15m", 30 to "30m", 60 to "60m", 360 to "6h").forEach { (mins, label) ->
+                FilterChip(
+                    selected = syncInterval == mins,
+                    onClick = {
+                        syncInterval = mins
+                        onSave(config.copy(remoteSyncConfig = syncCfg.copy(enabled = syncEnabled, syncUrl = syncUrl.trim(), bearerToken = syncToken.trim(), intervalMinutes = mins)))
+                    },
+                    label = { Text(label) }
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    if (isSyncing) return@Button
+                    isSyncing = true
+                    syncScope.launch {
+                        val outcome = withContext(Dispatchers.IO) {
+                            RemoteConfigSyncClient.syncNow(context, client)
+                        }
+                        isSyncing = false
+                        syncStatus = outcome.message
+                        outcome.updatedConfig?.let { onSave(it) }
+                        Toast.makeText(context, outcome.message, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                enabled = !isSyncing && RemoteConfigSyncEngine.isValidSyncUrl(syncUrl),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (isSyncing) "Syncing..." else "Sync Now")
+            }
+            OutlinedButton(
+                onClick = {
+                    val restored = RemoteConfigSyncClient.rollbackLastSync(context)
+                    if (restored == null) {
+                        Toast.makeText(context, "No sync snapshot available", Toast.LENGTH_SHORT).show()
+                    } else {
+                        syncStatus = "Rolled back previous sync"
+                        onSave(restored)
+                        Toast.makeText(context, "Previous config restored", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Rollback")
+            }
+        }
+        if (syncStatus.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text("Status: $syncStatus", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    Spacer(Modifier.height(16.dp))
+    HorizontalDivider()
+    Spacer(Modifier.height(16.dp))
+
     if (BuildConfig.SHOW_UPDATES) {
         Text("Updates", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(16.dp))
@@ -326,7 +612,7 @@ fun GeneralSettingsTab(config: AppConfig, onSave: (AppConfig) -> Unit, onNavigat
                 .clickable(enabled = !isCheckingForUpdate) {
                     isCheckingForUpdate = true
                     scope.launch {
-                        val result = updateRepository.checkForUpdate("estiaksoyeb", "TypeAssist")
+                        val result = updateRepository.checkForUpdate("angellr21", "TypeAssist")
                         isCheckingForUpdate = false
                         result.onSuccess { release ->
                             if (release != null) {

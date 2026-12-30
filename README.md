@@ -21,6 +21,8 @@
 
 TypeAssist uses Accessibility to trigger AI actions via simple commands, with support for multiple AI providers.
 
+> **Maintained Fork (`v4.4.0` — `angellr21/TypeAssist`):** Forked from [estiaksoyeb/TypeAssist](https://github.com/estiaksoyeb/TypeAssist) (GPLv3) and unifying our four upstream contributions ([PR #26](https://github.com/estiaksoyeb/TypeAssist/pull/26), [PR #27](https://github.com/estiaksoyeb/TypeAssist/pull/27), [PR #28](https://github.com/estiaksoyeb/TypeAssist/pull/28), [PR #29](https://github.com/estiaksoyeb/TypeAssist/pull/29)): Android 14–17 `specialUse` foreground service stability, smart snippet macros (`#{date}`, `#{clipboard}`, `#{cursor}`), an opt-in Local MCP & REST Server, and opt-in Remote Config Pull Sync.
+
 ---
 
 ## 📸 Screenshots
@@ -52,6 +54,13 @@ TypeAssist uses Accessibility to trigger AI actions via simple commands, with su
 *   **Snippets (Text Expander):** Expand shortcuts into full text blocks.
     *   Example: `..email` -> `user@example.com`
     *   **Quick Save:** Save new snippets instantly without opening the app: `(.save:trigger:content)`
+    *   **Snippet Macros:** Optional placeholders inside any snippet:
+        *   `#{date}` / `#{date:dd/MM/yyyy}` — inserts the current date (or custom `SimpleDateFormat` pattern).
+        *   `#{time}` / `#{now}` / `#{dateTime:PATTERN}` — inserts the current date and time.
+        *   `#{clipboard}` — pastes the clipboard contents (falls back to `ACTION_PASTE` on Android 10+).
+        *   `#{cursor}` — moves the caret to this exact position after expansion.
+*   **Local MCP & REST Server (Opt-in):** Manage snippets and triggers in natural language from Claude, Cursor, Antigravity, or any MCP client with a 256-bit Bearer token and one-tap rollback. See [MCP Local Server Guide](docs/MCP_LOCAL_SERVER.md).
+*   **Remote Config Sync (Opt-in):** Pull snippets and triggers across one or multiple Android devices from any HTTPS endpoint with ETag caching and strict credential isolation. See [Remote Config Sync Guide](docs/REMOTE_CONFIG_SYNC.md).
 *   **Date & Time:** Insert the current date or time using `.date` or `.now`. Both formats are customizable in Settings.
 *   **Password Generator:** Generate a random 12-character password on the fly with `.pass`.
 
@@ -103,7 +112,7 @@ Want to try the latest features before they are officially released? You can dow
 
 ## 📥 Installation & Setup
 
-1.  **Download:** Install from [F-Droid](https://f-droid.org/en/packages/com.typeassist.app/) or the latest APK from the [Releases](https://github.com/estiaksoyeb/TypeAssist/releases) page.
+1.  **Download:** Install the latest `v4.4.0` APK (`TypeAssist-v4.4.0.apk` or `TypeAssist-fdroid-v4.4.0.apk` with update checks disabled) from the [Releases](https://github.com/angellr21/TypeAssist/releases) page, or the upstream release from [F-Droid](https://f-droid.org/en/packages/com.typeassist.app/).
 2.  **Permissions:** Enable the **TypeAssist Accessibility Service** in your Android Settings.
 3.  **API Key:** Open the app, go to **Settings**, and add your API keys.
     *   Supports Google Gemini, Cloudflare Workers AI, and Custom OpenAI Endpoints.

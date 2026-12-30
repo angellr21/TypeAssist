@@ -1,0 +1,10 @@
+New:
+• Smart snippet macros: #{date}, #{time}, #{now}, #{date:PATTERN}, #{clipboard}, and #{cursor} (#27)
+• Opt-in Local MCP & REST server for natural-language snippet management with 1-tap rollback (#28)
+• Opt-in Remote Config Pull Sync over HTTPS with ETag caching and credential isolation (#29)
+
+Fixes:
+• Android 14–17 Foreground Service specialUse declaration preventing MissingForegroundServiceTypeException (#26)
+• Escape $ in inline command replacements and dispatch AI callbacks on MainLooper (#26)
+• Prevent re-triggering on Undo and ignore EditText hint text (#26)
+• Preserve RemoteSyncPayload fields under R8 release shrinking

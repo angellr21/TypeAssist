@@ -4,8 +4,11 @@ import android.accessibilityservice.AccessibilityService
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -22,7 +25,19 @@ import com.typeassist.app.api.GeminiApiClient
 import com.typeassist.app.api.LocalLlmClient
 import com.typeassist.app.data.AppConfig
 import com.typeassist.app.data.HistoryManager
+import com.typeassist.app.data.McpServerConfig
+import com.typeassist.app.data.RemoteSyncConfig
+import com.typeassist.app.mcp.LocalMcpProtocol
+import com.typeassist.app.mcp.LocalMcpServer
+import com.typeassist.app.sync.RemoteConfigSyncClient
+import com.typeassist.app.sync.RemoteConfigSyncEngine
+import com.typeassist.app.utils.SnippetMacroEngine
 import okhttp3.*
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.regex.Matcher
 import java.util.regex.Pattern
 import android.util.Log
 
@@ -30,6 +45,7 @@ class MyAccessibilityService : AccessibilityService() {
 
     private val TAG = "TypeAssistService"
     @Volatile private var isSnippetSelectionVisible = false
+    @Volatile private var suppressEventsUntilMs: Long = 0L
 
     companion object {
         init {
@@ -50,6 +66,12 @@ class MyAccessibilityService : AccessibilityService() {
     private val localLlmClient = LocalLlmClient(this)
     
     private lateinit var overlayManager: OverlayManager
+    private val localMcpServer = LocalMcpServer()
+    private var configPrefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private var syncExecutor: ScheduledExecutorService? = null
+    private var syncTask: ScheduledFuture<*>? = null
+    @Volatile private var activeSyncIntervalMin: Int = -1
+    @Volatile private var activeSyncUrl: String = ""
     
     // -- Undo Cache --
     private var lastNode: AccessibilityNodeInfo? = null
@@ -74,7 +96,128 @@ class MyAccessibilityService : AccessibilityService() {
             isSnippetSelectionVisible = false 
         }
         startPersistentNotification()
+        syncMcpServerState()
+        scheduleRemoteSyncIfEnabled()
+        val prefs = getSharedPreferences("GeminiConfig", Context.MODE_PRIVATE)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "config_json") {
+                syncMcpServerState()
+                scheduleRemoteSyncIfEnabled()
+            }
+        }
+        configPrefsListener = listener
+        prefs.registerOnSharedPreferenceChangeListener(listener)
         Log.d(TAG, "Service Connected")
+    }
+
+    private fun syncMcpServerState() {
+        try {
+            val prefs = getSharedPreferences("GeminiConfig", Context.MODE_PRIVATE)
+            val json = prefs.getString("config_json", null) ?: run {
+                localMcpServer.stop()
+                return
+            }
+            val gson = Gson()
+            val config = gson.fromJson(json, AppConfig::class.java)
+            val mcp = config?.mcpServerConfig ?: McpServerConfig()
+            if (!mcp.enabled || mcp.authToken.isBlank()) {
+                localMcpServer.stop()
+                return
+            }
+            val store = object : LocalMcpProtocol.ConfigStore {
+                override fun loadConfig(): AppConfig {
+                    val raw = prefs.getString("config_json", null) ?: return com.typeassist.app.data.createDefaultConfig()
+                    return gson.fromJson(raw, AppConfig::class.java)
+                }
+
+                override fun saveConfig(updated: AppConfig, saveRollbackSnapshot: Boolean) {
+                    val editor = prefs.edit()
+                    if (saveRollbackSnapshot) {
+                        val previous = prefs.getString("config_json", null)
+                        if (previous != null) {
+                            editor.putString("mcp_rollback_config_json", previous)
+                        }
+                    }
+                    editor.putString("config_json", gson.toJson(updated)).apply()
+                }
+
+                override fun rollbackConfig(): Boolean {
+                    val snapshot = prefs.getString("mcp_rollback_config_json", null) ?: return false
+                    prefs.edit()
+                        .putString("config_json", snapshot)
+                        .remove("mcp_rollback_config_json")
+                        .apply()
+                    return true
+                }
+            }
+            localMcpServer.start(
+                port = mcp.port,
+                bindAll = mcp.bindAllInterfaces,
+                tokenProvider = {
+                    val raw = prefs.getString("config_json", null) ?: return@start ""
+                    try {
+                        gson.fromJson(raw, AppConfig::class.java)?.mcpServerConfig?.authToken ?: ""
+                    } catch (_: Exception) {
+                        ""
+                    }
+                },
+                store = store
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Error syncing local MCP server state", e)
+        }
+    }
+
+    private fun scheduleRemoteSyncIfEnabled() {
+        try {
+            val prefs = getSharedPreferences("GeminiConfig", Context.MODE_PRIVATE)
+            val raw = prefs.getString("config_json", null) ?: run {
+                stopRemoteSyncScheduler()
+                return
+            }
+            val cfg = Gson().fromJson(raw, AppConfig::class.java)
+            val syncCfg = cfg?.remoteSyncConfig ?: RemoteSyncConfig()
+            val url = syncCfg.syncUrl.trim()
+            if (!syncCfg.enabled || !RemoteConfigSyncEngine.isValidSyncUrl(url)) {
+                stopRemoteSyncScheduler()
+                return
+            }
+            val intervalMin = syncCfg.intervalMinutes.coerceIn(5, 1440)
+            if (syncTask != null && activeSyncIntervalMin == intervalMin && activeSyncUrl == url) {
+                return
+            }
+            stopRemoteSyncScheduler()
+            val executor = Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "typeassist-remote-sync").apply { isDaemon = true }
+            }
+            syncExecutor = executor
+            activeSyncIntervalMin = intervalMin
+            activeSyncUrl = url
+            syncTask = executor.scheduleWithFixedDelay(
+                {
+                    try {
+                        RemoteConfigSyncClient.syncNow(this, client)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Periodic remote sync failed: ${e.message}")
+                    }
+                },
+                intervalMin.toLong(),
+                intervalMin.toLong(),
+                TimeUnit.MINUTES
+            )
+            Log.i(TAG, "Remote config sync scheduled every ${intervalMin}m")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error configuring remote sync scheduler", e)
+        }
+    }
+
+    private fun stopRemoteSyncScheduler() {
+        syncTask?.cancel(false)
+        syncTask = null
+        syncExecutor?.shutdownNow()
+        syncExecutor = null
+        activeSyncIntervalMin = -1
+        activeSyncUrl = ""
     }
 
     private fun startPersistentNotification() {
@@ -107,10 +250,130 @@ class MyAccessibilityService : AccessibilityService() {
                 .setOngoing(true)
                 .build()
 
-            startForeground(101, notification)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(101, notification)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error starting notification", e)
         }
+    }
+
+    private fun suppressEventsFor(durationMs: Long) {
+        val until = System.currentTimeMillis() + durationMs
+        if (until > suppressEventsUntilMs) {
+            suppressEventsUntilMs = until
+        }
+    }
+
+    private fun getActualNodeText(node: AccessibilityNodeInfo): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) {
+            return ""
+        }
+        return node.text?.toString() ?: ""
+    }
+
+    private fun tryReadClipboardDirect(): String? {
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+            if (!cm.hasPrimaryClip()) return null
+            val clip = cm.primaryClip ?: return null
+            if (clip.itemCount <= 0) return null
+            val coerced = clip.getItemAt(0)?.coerceToText(this)?.toString()
+            if (coerced != null && coerced.isNotEmpty()) coerced else null
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct clipboard read unavailable: ${e.message}")
+            null
+        }
+    }
+
+    private fun setSelection(node: AccessibilityNodeInfo, pos: Int) {
+        try {
+            val len = getActualNodeText(node).length
+            val clamped = pos.coerceIn(0, len)
+            val args = Bundle()
+            args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, clamped)
+            args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, clamped)
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+        } catch (e: Exception) {
+            Log.w(TAG, "setSelection failed: ${e.message}")
+        }
+    }
+
+    private fun applySnippetWithMacros(
+        config: AppConfig,
+        inputNode: AccessibilityNodeInfo,
+        currentText: String,
+        prefix: String,
+        rawTemplate: String,
+        suffix: String
+    ) {
+        if (!inputNode.refresh()) {
+            Log.e(TAG, "Could not refresh input node for snippet insertion")
+            return
+        }
+
+        if (!SnippetMacroEngine.containsMacros(rawTemplate)) {
+            suppressEventsFor(400L)
+            pasteText(inputNode, prefix + rawTemplate + suffix)
+            return
+        }
+
+        originalTextCache = currentText
+        lastNode = inputNode
+        undoCacheTimestamp = System.currentTimeMillis()
+        if (config.isHistoryEnabled) HistoryManager.add(originalTextCache)
+
+        val directClip = if (rawTemplate.contains(SnippetMacroEngine.CLIPBOARD_TOKEN)) {
+            tryReadClipboardDirect()
+        } else {
+            null
+        }
+        val plan = SnippetMacroEngine.plan(
+            prefix = prefix,
+            template = rawTemplate,
+            suffix = suffix,
+            directClipboard = directClip,
+            dateFormatPattern = config.dateFormatPattern,
+            timeFormatPattern = config.timeFormatPattern
+        )
+
+        if (!plan.needsActionPaste) {
+            suppressEventsFor(600L)
+            pasteText(inputNode, plan.text)
+            if (plan.hasCursor) {
+                debounceHandler.postDelayed({
+                    if (inputNode.refresh()) {
+                        setSelection(inputNode, plan.cursorIndex)
+                    }
+                }, 50L)
+            }
+            overlayManager.showUndoButton(config)
+            return
+        }
+
+        val baseLen = plan.text.length
+        suppressEventsFor(1200L)
+        pasteText(inputNode, plan.text)
+        debounceHandler.postDelayed({
+            if (!inputNode.refresh()) return@postDelayed
+            setSelection(inputNode, plan.clipInsertIndex)
+            debounceHandler.postDelayed({
+                if (!inputNode.refresh()) return@postDelayed
+                inputNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                if (plan.hasCursor) {
+                    debounceHandler.postDelayed({
+                        if (!inputNode.refresh()) return@postDelayed
+                        val updatedText = getActualNodeText(inputNode)
+                        val pastedDelta = (updatedText.length - baseLen).coerceAtLeast(0)
+                        val targetCursor = SnippetMacroEngine.computeFinalCursor(plan, pastedDelta, updatedText.length)
+                        setSelection(inputNode, targetCursor)
+                    }, 120L)
+                }
+            }, 50L)
+        }, 50L)
+        overlayManager.showUndoButton(config)
     }
 
     private fun isDarkMode(): Boolean {
@@ -133,6 +396,7 @@ class MyAccessibilityService : AccessibilityService() {
         }
 
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            if (System.currentTimeMillis() < suppressEventsUntilMs) return
             // Skip processing for internal events with no actual changes
             if (event.addedCount == 0 && event.removedCount == 0) return
 
@@ -141,8 +405,9 @@ class MyAccessibilityService : AccessibilityService() {
             debounceHandler.removeCallbacksAndMessages(null)
 
             val inputNode = event.source ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return
-            var currentText = inputNode.text?.toString() ?: ""
-            if (currentText.isEmpty() && event.text.isNotEmpty()) {
+            var currentText = getActualNodeText(inputNode)
+            val isHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && inputNode.isShowingHintText
+            if (currentText.isEmpty() && !isHint && event.text.isNotEmpty()) {
                 currentText = event.text.joinToString("")
             }
             Log.d(TAG, "Current Text: '$currentText'")
@@ -230,25 +495,18 @@ class MyAccessibilityService : AccessibilityService() {
                                 pendingTriggerRunnable?.let { debounceHandler.removeCallbacks(it) }
                                 overlayManager.showSnippetSelection(s.trigger, variations, isDarkMode()) { selected ->
                                     Log.d(TAG, "Variation selected: '$selected'")
-                                    if (!inputNode.refresh()) {
-                                        Log.e(TAG, "Could not refresh input node for insertion")
-                                        return@showSnippetSelection
-                                    }
                                     val prefix = currentText.substring(0, idx)
                                     val suffix = currentText.substring(idx + fullTrigger.length)
-                                    val newText = prefix + selected + suffix
-                                    pasteText(inputNode, newText)
+                                    applySnippetWithMacros(config, inputNode, currentText, prefix, selected, suffix)
                                 }
                                 return
                             } else if (variations.isNotEmpty() || s.content.isNotEmpty()) {
                                 val replacement = if (variations.isNotEmpty()) variations[0] else s.content
                                 Log.d(TAG, "Single variation match. Scheduling auto-replacement for '${s.trigger}'")
                                 val runnable = Runnable {
-                                    if (!inputNode.refresh()) return@Runnable
                                     val prefix = currentText.substring(0, idx)
                                     val suffix = currentText.substring(idx + fullTrigger.length)
-                                    val newText = prefix + replacement + suffix
-                                    pasteText(inputNode, newText)
+                                    applySnippetWithMacros(config, inputNode, currentText, prefix, replacement, suffix)
                                 }
                                 pendingTriggerRunnable = runnable
                                 debounceHandler.postDelayed(runnable, config.triggerDebounceMs)
@@ -342,6 +600,7 @@ class MyAccessibilityService : AccessibilityService() {
                 val undoCommandPattern = config.undoCommandPattern.trim()
                 val timeSinceCache = System.currentTimeMillis() - undoCacheTimestamp
                 if (currentText.endsWith(undoCommandPattern) && originalTextCache.isNotEmpty() && timeSinceCache < 300000) {
+                    suppressEventsFor(1200L)
                     pasteText(inputNode, originalTextCache)
                     return
                 }
@@ -373,7 +632,7 @@ class MyAccessibilityService : AccessibilityService() {
                                 overlayManager.hideLoading()
                                 result.onSuccess { aiText ->
                                     Log.d(TAG, "AI Success: ${aiText.take(50)}...")
-                                    val newText = currentText.replaceFirst(Pattern.quote(fullMatchedString).toRegex(), aiText)
+                                    val newText = currentText.replaceFirst(Pattern.quote(fullMatchedString).toRegex(), Matcher.quoteReplacement(aiText))
                                     processAiResult(config, inputNode, currentText, newText, replaceWhole = true)
                                 }.onFailure {
                                     Log.e(TAG, "AI Failure: ${it.message}")
@@ -483,7 +742,9 @@ class MyAccessibilityService : AccessibilityService() {
             "local" -> localLlmClient
             else -> geminiApiClient
         }
-        provider.generateResponse(prompt, userText, config, callback)
+        provider.generateResponse(prompt, userText, config) { result ->
+            debounceHandler.post { callback(result) }
+        }
     }
 
     private fun findTriggerIndex(text: String, trigger: String, allowAnywhere: Boolean, ignoreWhitespace: Boolean): Int {
@@ -511,6 +772,7 @@ class MyAccessibilityService : AccessibilityService() {
         val timeSinceCache = System.currentTimeMillis() - undoCacheTimestamp
         if (lastNode != null && originalTextCache.isNotEmpty() && timeSinceCache < 300000) {
             if (lastNode!!.refresh()) {
+                suppressEventsFor(1200L)
                 pasteText(lastNode!!, originalTextCache)
                 overlayManager.showToast("Undone!")
             }
@@ -519,6 +781,7 @@ class MyAccessibilityService : AccessibilityService() {
     }
 
     private fun pasteText(node: AccessibilityNodeInfo, text: String) {
+        suppressEventsFor(350L)
         val arguments = Bundle()
         arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
@@ -564,6 +827,13 @@ class MyAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        configPrefsListener?.let { listener ->
+            getSharedPreferences("GeminiConfig", Context.MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(listener)
+        }
+        configPrefsListener = null
+        localMcpServer.stop()
+        stopRemoteSyncScheduler()
         unloadModel()
         if (::overlayManager.isInitialized) {
             overlayManager.hideAll()

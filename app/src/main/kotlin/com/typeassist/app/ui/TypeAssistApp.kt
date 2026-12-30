@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalContext
 import com.google.gson.GsonBuilder
 import com.typeassist.app.MainActivity
 import com.typeassist.app.data.AppConfig
+import com.typeassist.app.data.McpServerConfig
+import com.typeassist.app.data.RemoteSyncConfig
 import com.typeassist.app.data.createDefaultConfig
 import com.typeassist.app.data.model.GitHubRelease
 import com.typeassist.app.ui.screens.*
@@ -45,6 +47,12 @@ fun TypeAssistApp(client: OkHttpClient, updateInfo: GitHubRelease?) {
                 // Handle missing fields from older versions
                 if (loadedConfig.savedCustomConfigs == null) {
                     loadedConfig.savedCustomConfigs = mutableListOf()
+                }
+                if (loadedConfig.mcpServerConfig == null) {
+                    loadedConfig.mcpServerConfig = McpServerConfig()
+                }
+                if (loadedConfig.remoteSyncConfig == null) {
+                    loadedConfig.remoteSyncConfig = RemoteSyncConfig()
                 }
                 if (loadedConfig.snippets == null) {
                     loadedConfig.snippets = mutableListOf()

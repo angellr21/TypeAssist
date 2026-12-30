@@ -75,7 +75,7 @@ class MainActivity : ComponentActivity() {
     
     private fun checkForUpdates() {
         lifecycleScope.launch {
-            val result = updateRepository.checkForUpdate("estiaksoyeb", "TypeAssist")
+            val result = updateRepository.checkForUpdate("angellr21", "TypeAssist")
             val prefs = getSharedPreferences("UpdateInfo", Context.MODE_PRIVATE)
             
             result.onSuccess { release ->
