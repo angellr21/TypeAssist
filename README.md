@@ -12,7 +12,15 @@
   <img src="https://img.shields.io/badge/Platform-Android-brightgreen.svg" />
   <img src="https://img.shields.io/badge/License-GPLv3-blue.svg" />
   <img src="https://img.shields.io/badge/Kotlin-2.4.10-purple.svg" />
+  <a href="https://github.com/angellr21/TypeAssist/releases/tag/v4.4.0"><img src="https://img.shields.io/badge/Fork_Release-v4.4.0-ADFF1C?logo=github&logoColor=090B0E"/></a>
+  <a href="https://github.com/angellr21/TypeAssist/releases/tag/v4.4.0"><img src="https://img.shields.io/badge/Unit_Tests-28%2F28_Passing-16A34A"/></a>
+  <a href="https://github.com/estiaksoyeb/TypeAssist/pulls"><img src="https://img.shields.io/badge/Upstream_PRs-%2326%E2%80%93%2329_Open-1F6FEB?logo=git&logoColor=white"/></a>
   <a href="https://github.com/estiaksoyeb/TypeAssist/releases"><img src="https://img.shields.io/github/downloads/estiaksoyeb/TypeAssist/total?logo=Github"/></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/angellr21/TypeAssist/releases/tag/v4.4.0"><img src="https://img.shields.io/badge/Download_APK-v4.4.0_(Full_%26_F--Droid)-11141B?style=for-the-badge&logo=android&logoColor=ADFF1C" alt="Download TypeAssist v4.4.0" /></a>
+  <a href="https://angellr21.com/journal/typeassist-mcp/"><img src="https://img.shields.io/badge/Architecture_%26_Guide-angellr21.com-ADFF1C?style=for-the-badge&logo=googlechrome&logoColor=090B0E" alt="Case Study" /></a>
 </p>
 
 <p align="center">
