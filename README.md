@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Kotlin-2.4.10-purple.svg" />
   <a href="https://github.com/angellr21/TypeAssist/releases/tag/v4.4.0"><img src="https://img.shields.io/badge/Fork_Release-v4.4.0-ADFF1C?logo=github&logoColor=090B0E"/></a>
   <a href="https://github.com/angellr21/TypeAssist/releases/tag/v4.4.0"><img src="https://img.shields.io/badge/Unit_Tests-28%2F28_Passing-16A34A"/></a>
-  <a href="https://github.com/estiaksoyeb/TypeAssist/pulls"><img src="https://img.shields.io/badge/Upstream_PRs-2_Merged_(%2326%E2%80%93%2327)_%7C_2_Open-16A34A?logo=git&logoColor=white"/></a>
+  <a href="https://github.com/estiaksoyeb/TypeAssist/releases/tag/v5.0.0"><img src="https://img.shields.io/badge/Shipped_Upstream-v5.0.0_(%2326%E2%80%93%2327)_%7C_2_Open-16A34A?logo=git&logoColor=white"/></a>
   <a href="https://github.com/estiaksoyeb/TypeAssist/releases"><img src="https://img.shields.io/github/downloads/estiaksoyeb/TypeAssist/total?logo=Github"/></a>
 </p>
 
@@ -29,7 +29,7 @@
 
 TypeAssist uses Accessibility to trigger AI actions via simple commands, with support for multiple AI providers.
 
-> **Maintained Fork (`v4.4.0` — `angellr21/TypeAssist`):** Forked from [estiaksoyeb/TypeAssist](https://github.com/estiaksoyeb/TypeAssist) (GPLv3) and unifying our four upstream contributions — **2 merged upstream** on Jan 1, 2027 ([PR #26](https://github.com/estiaksoyeb/TypeAssist/pull/26), [PR #27](https://github.com/estiaksoyeb/TypeAssist/pull/27)) and **2 open** ([PR #28](https://github.com/estiaksoyeb/TypeAssist/pull/28), [PR #29](https://github.com/estiaksoyeb/TypeAssist/pull/29)): Android 14–17 `specialUse` foreground service stability, smart snippet macros (`#{date}`, `#{clipboard}`, `#{cursor}`), an opt-in Local MCP & REST Server, and opt-in Remote Config Pull Sync.
+> **Maintained Fork (`v4.4.0` — `angellr21/TypeAssist`) & Upstream Contributor (`v5.0.0`):** Forked from [estiaksoyeb/TypeAssist](https://github.com/estiaksoyeb/TypeAssist) (GPLv3). Our first two upstream PRs ([PR #26](https://github.com/estiaksoyeb/TypeAssist/pull/26) Android 14+ `specialUse` foreground service stability and [PR #27](https://github.com/estiaksoyeb/TypeAssist/pull/27) dynamic snippet macros `#{date}`, `#{clipboard}`, `#{cursor}`) **shipped officially in [`estiaksoyeb/TypeAssist v5.0.0`](https://github.com/estiaksoyeb/TypeAssist/releases/tag/v5.0.0)** on Jan 2, 2027 with explicit release-note credit `(by @angellr21)`. Our next two contributions — opt-in Local MCP & REST Server ([PR #28](https://github.com/estiaksoyeb/TypeAssist/pull/28)) and opt-in Remote Config Pull Sync ([PR #29](https://github.com/estiaksoyeb/TypeAssist/pull/29)) — remain open upstream and are already live in our signed `v4.4.0` fork release.
 
 ---
 
